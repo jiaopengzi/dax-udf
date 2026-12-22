@@ -1,0 +1,116 @@
+# FilePath    : dax-udf\.github\workflows\publish-package.yml
+# Author      : jiaopengzi
+# Blog        : https://jiaopengzi.com
+# Copyright   : Copyright (c) 2026 by jiaopengzi, All Rights Reserved.
+# Description : 从指定的包标签读取源码, 将发布文件推送至个人 daxlib fork 的独立分支.
+
+name: publish-package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已推送的包标签，例 JPZ.Str/v1.0.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      DAXLIBFORK_NAME: ${{ github.repository_owner }}/daxlib
+    steps:
+      - name: Validate package tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^(JPZ\.Str|JPZ\.Color)/v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$ ]]; then
+            echo "::error::请输入完整的包标签，例如 JPZ.Str/v1.0.0"
+            exit 1
+          fi
+          echo "PACKAGE=${RELEASE_TAG%/*}" >> "$GITHUB_ENV"
+
+      - name: Checkout tagged sources
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          path: source-repo
+          persist-credentials: false
+
+      - name: Check package and prepare release files
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 工作流所在分支可能已更新, 仅使用本次指定的注释标签所指向的提交.
+          ref="refs/tags/$RELEASE_TAG"
+          git -C source-repo rev-parse --verify "$ref^{tag}" >/dev/null
+          commit="$(git -C source-repo rev-parse --verify "$ref^{commit}")"
+          test "$(git -C source-repo rev-parse HEAD)" = "$commit"
+          src="source-repo/$PACKAGE/src"
+          test ! -L "source-repo/$PACKAGE"
+          links="$(find "$src" -type l -print -quit)"
+          test -z "$links"
+          version="$(cd source-repo && pwsh -NoProfile -NonInteractive -File .gitalias/package-version.ps1 -Package "$PACKAGE" -Commit "$commit")"
+          if [[ "$RELEASE_TAG" != "$PACKAGE/v$version" ]]; then
+            echo "::error::标签与对应提交中的包名或版本不一致"
+            exit 1
+          fi
+          mkdir -p release/lib
+          cp "$src/manifest.daxlib" "$src/README.md" "$src/icon.png" release/
+          file="$src/lib/functions.tmdl"
+          grep -q '__PLACEHOLDER_PACKAGE_ID__' "$file"
+          grep -q '__PLACEHOLDER_PACKAGE_VERSION__' "$file"
+          sed -e "s/__PLACEHOLDER_PACKAGE_ID__/$PACKAGE/g" \
+              -e "s/__PLACEHOLDER_PACKAGE_VERSION__/$version/g" "$file" > release/lib/functions.tmdl
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout personal DAX Lib fork
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.DAXLIBFORK_NAME }}
+          path: fork-repo
+          token: ${{ secrets.DAXLIBFORK_PAT }}
+          fetch-depth: 0
+
+      - name: Update the selected package branch
+        working-directory: fork-repo
+        shell: bash
+        env:
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          branch="dax-udf/publish-${PACKAGE}-${VERSION}"
+          if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+            git switch --track "origin/$branch"
+          else
+            git switch -c "$branch"
+          fi
+          name="${PACKAGE,,}"
+          folder="packages/${name:0:1}/$name/$VERSION"
+          for path in packages "packages/${name:0:1}" "packages/${name:0:1}/$name" "$folder"; do
+            test ! -L "$path"
+          done
+          mkdir -p "$folder"
+          unexpected="$(find "$folder" -mindepth 1 ! \( -type d -path "$folder/lib" \) \
+            ! \( -type f \( -path "$folder/manifest.daxlib" -o -path "$folder/README.md" \
+            -o -path "$folder/icon.png" -o -path "$folder/lib/functions.tmdl" \) \) -print -quit)"
+          test -z "$unexpected"
+          cp -R ../release/. "$folder/"
+          git add -- "$folder"
+          if ! git diff --cached --quiet; then
+            git config user.name "$GITHUB_ACTOR"
+            git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
+            git commit -m "Publish $PACKAGE $VERSION"
+          fi
+          git push origin "HEAD:refs/heads/$branch"
+          echo "[Open pull request for $PACKAGE $VERSION](https://github.com/daxlib/daxlib/compare/main...$GITHUB_REPOSITORY_OWNER:$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          printf '\n本次送审的源码标签为 `%s`。\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

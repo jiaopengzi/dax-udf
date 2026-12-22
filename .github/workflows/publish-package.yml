@@ -59,13 +59,15 @@ jobs:
           test ! -L "source-repo/$PACKAGE"
           links="$(find "$src" -type l -print -quit)"
           test -z "$links"
-          version="$(cd source-repo && pwsh -NoProfile -NonInteractive -File .gitalias/package-version.ps1 -Package "$PACKAGE" -Commit "$commit")"
+          # 校验标签中锁定的函数和文档. 只在发布副本的索引中改用此提交的 GitHub 链接.
+          mkdir -p release/lib
+          version="$(cd source-repo && pwsh -NoProfile -NonInteractive -File .gitalias/package-version.ps1 \
+            -Package "$PACKAGE" -Commit "$commit" -ReleaseReadme ../release/README.md)"
           if [[ "$RELEASE_TAG" != "$PACKAGE/v$version" ]]; then
             echo "::error::标签与对应提交中的包名或版本不一致"
             exit 1
           fi
-          mkdir -p release/lib
-          cp "$src/manifest.daxlib" "$src/README.md" "$src/icon.png" release/
+          cp "$src/manifest.daxlib" "$src/icon.png" release/
           file="$src/lib/functions.tmdl"
           grep -q '__PLACEHOLDER_PACKAGE_ID__' "$file"
           grep -q '__PLACEHOLDER_PACKAGE_VERSION__' "$file"

@@ -2,7 +2,7 @@
 # Author      : jiaopengzi
 # Blog        : https://jiaopengzi.com
 # Copyright   : Copyright (c) 2026 by jiaopengzi, All Rights Reserved.
-# Description : 从单包更新日志准备清单版本, 或核对指定 Git 提交中的包名和版本.
+# Description : 从更新日志准备包版本, 或核对已提交的清单、函数锁及索引并按需生成发布文档.
 
 #Requires -Version 7.0
 [CmdletBinding()]
@@ -14,7 +14,9 @@ param(
     [switch]$Prepare,
     [Parameter(Mandatory, ParameterSetName = 'Verify')]
     [ValidatePattern('^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$')]
-    [string]$Commit
+    [string]$Commit,
+    [Parameter(ParameterSetName = 'Verify')]
+    [string]$ReleaseReadme
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,11 +87,24 @@ function Set-ManifestVersion([string]$Path, [string]$Text, [string]$Version, [st
     }
 }
 
-# 固定从目标提交读取, 即使索引与工作区内容不同也不将未提交内容用于打标签.
-function Read-CommitFile([string]$Path) {
-    $lines = git cat-file blob ($Commit + ":" + $Path) 2>$null
-    if ($LASTEXITCODE -ne 0) { throw "无法读取指定提交中的 $Path." }
-    return $lines -join [Environment]::NewLine
+# 直接读取目标提交的 UTF-8 文本, 保留 README 的原有行尾和末尾换行.
+function Read-CommitFile([string]$Path, [switch]$KeepBom) {
+    $start = [Diagnostics.ProcessStartInfo]::new('git')
+    $start.WorkingDirectory = $PWD.ProviderPath
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    foreach ($argument in 'cat-file', 'blob', ("${Commit}:$Path")) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $reader = [IO.StreamReader]::new($process.StandardOutput.BaseStream, [Text.UTF8Encoding]::new($false, $true), $false)
+        try { $text = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "无法读取指定提交中的 $Path." }
+        if (!$KeepBom) { $text = $text.TrimStart([char]0xFEFF) }
+        return $text
+    } finally {
+        $process.Dispose()
+    }
 }
 
 try {
@@ -103,12 +118,17 @@ try {
         $log = [IO.File]::ReadAllText($logPath)
         $manifest = [IO.File]::ReadAllText($manifestPath)
     } else {
-        $tree = git ls-tree -r $Commit -- "$Package/" 2>$null
+        $tree = git -c core.quotePath=false ls-tree -lr $Commit -- "$Package/" 2>$null
         if ($LASTEXITCODE -ne 0) { throw '无法核对指定提交的包目录.' }
-        foreach ($path in $logPath, $manifestPath, "$Package/src/lib/functions.tmdl", "$Package/src/README.md", "$Package/src/icon.png") {
-            if (!($tree -cmatch ('^100(?:644|755) blob [0-9a-f]+\t' + [regex]::Escape($path) + '$'))) {
-                throw "指定提交缺少普通文件 $path."
-            }
+        # 只接受 Git 中有内容的普通文件, 不跟随链接. 中文路径按 UTF-8 原样比对.
+        $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $tree) {
+            if ($entry -cmatch '^100(?:644|755) blob [0-9a-f]+ +[1-9][0-9]*\t(.+)$') { $null = $files.Add($Matches[1]) }
+        }
+        $lockPath = "$Package/functions.lock.json"
+        $readmePath = "$Package/src/README.md"
+        foreach ($path in $logPath, $manifestPath, $lockPath, $readmePath, "$Package/src/lib/functions.tmdl", "$Package/src/icon.png") {
+            if (!$files.Contains($path)) { throw "指定提交缺少非空普通文件 $path." }
         }
         $log = Read-CommitFile $logPath
         $manifest = Read-CommitFile $manifestPath
@@ -118,6 +138,21 @@ try {
     if ($declared -cne $version) {
         if (!$Prepare) { throw "清单版本 $declared 与更新日志 $version 不一致, 请先运行 git savetag $Package --prepare 并提交." }
         Set-ManifestVersion $manifestPath $manifest $version $log
+    }
+    if (!$Prepare) {
+        . "$PSScriptRoot/package-functions.ps1"
+        $links = Get-FunctionDocumentLinks $Package (Read-CommitFile $lockPath) $files
+        $prefix = '../docs/functions/'
+        if ($ReleaseReadme) {
+            if ($env:GITHUB_REPOSITORY -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') { throw '缺少有效的 GitHub 仓库名.' }
+            $prefix = "https://github.com/$env:GITHUB_REPOSITORY/blob/$Commit/$Package/docs/functions/"
+        }
+        $readme = Resolve-FunctionIndex (Read-CommitFile $readmePath -KeepBom) $links $prefix
+        if ($ReleaseReadme) {
+            # 仅流水线提供此参数, 独占新建发布副本, 不可覆盖来源文件.
+            $stream = [IO.File]::Open($ReleaseReadme, [IO.FileMode]::CreateNew)
+            try { $stream.Write([Text.Encoding]::UTF8.GetBytes($readme)) } finally { $stream.Dispose() }
+        }
     }
     [Console]::Write($version)
 } catch {

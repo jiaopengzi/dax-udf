@@ -6,7 +6,7 @@
 # Description : 按包同步更新日志中的版本, 发版前为当前 HEAD 创建并推送单个注释标签.
 
 # 配置: git config --local alias.savetag '!bash ./.gitalias/savetag.sh'
-# Git Bash 负责 Git 操作, PowerShell 7 校验包内更新日志和 JSON 清单.
+# Git Bash 负责 Git 操作, PowerShell 7 校验包版本、函数锁和文档索引.
 set -euo pipefail
 
 # 输出用法和不同模式的写入范围.
@@ -17,7 +17,7 @@ git savetag <包名> [--dry-run]
 
 示例: git savetag JPZ.Str --dry-run
 --prepare  提交前从包内 CHANGELOG.md 的首个版本标题 (如 ## 1.0.0) 同步清单版本.
---dry-run  核对当前 HEAD、包版本和本地及 origin 标签, 不写入.
+--dry-run  核对当前 HEAD、包版本、函数锁、文档索引和本地及 origin 标签, 不写入.
 只传包名时为当前 HEAD 创建并推送 <包名>/v<版本> 注释标签, 不提交文件、不推送分支.
 推送成功后在 publish-package 工作流中填写该标签发版.
 EOF
@@ -106,7 +106,7 @@ spec=(pwsh -NoProfile -NonInteractive -File .gitalias/package-version.ps1 -Packa
 
 if [[ "$action" == --prepare ]]; then
     version=$("${spec[@]}" -Prepare) || exit 1
-    printf '已准备 %s 的清单版本 %s. 请审阅并提交该包的更新日志、清单和源码.\n' "$package" "$version"
+    printf '已准备 %s 的清单版本 %s. 请审阅并提交该包的更新日志、清单、源码、函数锁和文档.\n' "$package" "$version"
     exit 0
 fi
 

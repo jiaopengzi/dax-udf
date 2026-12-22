@@ -73,6 +73,100 @@ function Assert-PackageTag([string]$Tag, [string]$Commit) {
     }
 }
 
+<# .SYNOPSIS 为隔离包生成独立锁、索引和函数文档, 函数版本独立于测试包版本. #>
+function New-FixtureDocuments([string]$Folder, [string]$Package) {
+    $docs = Join-Path $Folder 'docs/functions'
+    $null = New-Item -ItemType Directory -Path $docs
+    [string[]]$functions = if ($Package -ceq 'JPZ.Str') { 'JPZ.Str.Unquote', 'JPZ.Str.文本' } else { 'JPZ.Color.Sentiment' }
+    $lock = [ordered]@{ schemaVersion = 1; packageId = $Package; functions = @() }
+    $readme = "# $Package`n`n[自定义链接](../docs/functions/$($functions[0]).md)`n`n<!-- pbi-utils:functions:start -->`n"
+    foreach ($name in $functions) {
+        $url = [Uri]::EscapeDataString($name)
+        $readme += "| ``$name`` | 简介 | [查看文档](../docs/functions/$url.md) |`n"
+        # 独立计算 LF 版本的文件摘要, 再用 CRLF 落盘. 中文示例包含 UTF-8 BOM.
+        $path = Join-Path $docs "$name.md"
+        $encoding = [Text.UTF8Encoding]::new($name -ceq 'JPZ.Str.文本')
+        $text = "# $name`n`n说明`n"
+        [IO.File]::WriteAllText($path, $text, $encoding)
+        $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        [IO.File]::WriteAllText($path, $text.Replace("`n", "`r`n"), $encoding)
+        $entry = [ordered]@{
+            name = $name; version = '1.0.0'; hash = 'a' * 64; documentHash = $digest
+            description = '简介'; tags = '测试'; authors = 'Test'; releaseNotes = ''; dependencies = @()
+        }
+        if ($Package -ceq 'JPZ.Color') {
+            $entry.dependencies += @{ name = 'JPZ.Str.Unquote'; source = 'local'; version = '1.0.0' }
+        }
+        $lock.functions += $entry
+    }
+    [IO.File]::WriteAllText((Join-Path $Folder 'functions.lock.json'), ($lock | ConvertTo-Json -Depth 10) + "`n")
+    [IO.File]::WriteAllText((Join-Path $Folder 'src/README.md'), $readme + "<!-- pbi-utils:functions:end -->`n`n使用说明`n", [Text.UTF8Encoding]::new($true))
+}
+
+<# .SYNOPSIS 用既有标签在临时目录执行实际发布工作流的准备步骤, 不访问 GitHub 或推送. #>
+function Test-ReleaseReadme([string]$Commit) {
+    $check = Join-Path $sandbox 'source-repo'
+    $null = Invoke-FixtureGit $sandbox @('init', '-q', '--template=', $check)
+    $tag = 'refs/tags/JPZ.Str/v1.1.0'
+    $null = Invoke-FixtureGit $check @('fetch', '--depth=1', $origin, "${tag}:$tag")
+    $null = Invoke-FixtureGit $check @('checkout', '-q', '--detach', $tag)
+    $workflow = Get-Content -LiteralPath (Join-Path $source '.github/workflows/publish-package.yml') -Raw
+    $step = [regex]::Match($workflow, '(?m)^        id: package\r?\n        shell: bash\r?\n        run: \|\r?\n((?:          .*\n)+)')
+    if (!$step.Success) { throw '找不到工作流的发布准备步骤.' }
+    $body = ($step.Groups[1].Value -replace '(?m)^          ', '').Replace("`r`n", "`n")
+    [IO.File]::WriteAllText((Join-Path $sandbox 'prepare.sh'), $body)
+    $alias = 'alias.prepare-test=!cd .. && PATH=/usr/bin:$PATH RELEASE_TAG=JPZ.Str/v1.1.0 PACKAGE=JPZ.Str GITHUB_REPOSITORY=test/dax-udf GITHUB_OUTPUT=output.txt bash prepare.sh'
+    $null = Invoke-FixtureGit $check @('-c', $alias, 'prepare-test')
+    $published = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes((Join-Path $sandbox 'release/README.md')))
+    $url = "https://github.com/test/dax-udf/blob/$Commit/JPZ.Str/docs/functions/"
+    # Windows 检出时可能转为 CRLF, 发布内容以提交中的 LF 原文为准.
+    $original = (Invoke-FixtureGit $check @('cat-file', 'blob', 'HEAD:JPZ.Str/src/README.md')) + "`n"
+    $expected = [string][char]0xfeff + $original.TrimStart([char]0xfeff).Replace('[查看文档](../docs/functions/', "[查看文档]($url")
+    Assert-TagTest ([string]::Equals($published, $expected, [StringComparison]::Ordinal)) '发布副本保留 BOM 且仅改写索引内链接, 按标签提交固定中文与英文文档地址'
+    $files = Get-ChildItem -LiteralPath (Join-Path $sandbox 'release') -Recurse -File
+    Assert-TagTest (($files.Name | Sort-Object) -join ',' -ceq 'functions.tmdl,icon.png,manifest.daxlib,README.md') '官方包仅含四个发布文件, 不含函数锁和独立文档'
+    Assert-TagTest (!(Invoke-FixtureGit $check @('status', '--porcelain'))) '发布准备不改写检出的源码'
+}
+
+<# .SYNOPSIS 依次提交单个错误, 检查预览拒绝不完整或失配的函数锁、索引与文档. #>
+function Test-InvalidFunctionFiles {
+    $lock = Join-Path $repo 'JPZ.Color/functions.lock.json'
+    $readme = Join-Path $repo 'JPZ.Color/src/README.md'
+    $document = Join-Path $repo 'JPZ.Color/docs/functions/JPZ.Color.Sentiment.md'
+    $json = [IO.File]::ReadAllText($lock)
+    $markdown = [IO.File]::ReadAllText($readme)
+    $content = [IO.File]::ReadAllText($document)
+    $digest = ($json | ConvertFrom-Json).functions[0].documentHash
+    # 直接核对提交文件, 避免已有标签冲突遮盖锁文件校验的实际结果.
+    $command = @('-c', 'alias.check-package=!pwsh -NoProfile -NonInteractive -File .gitalias/package-version.ps1 -Package JPZ.Color -Commit', 'check-package')
+    $baseline = Invoke-FixtureGit $repo @('rev-parse', 'HEAD')
+    [IO.File]::WriteAllText($document, '尚未提交的编辑')
+    $valid = Invoke-FixtureGit $repo ($command + $baseline)
+    Assert-TagTest ($valid -ceq '2.0.1') '文档摘要只使用目标提交的内容, 不受工作区编辑影响'
+    [IO.File]::WriteAllText($document, $content)
+    foreach ($case in @(
+        @($lock, $json.Replace('"JPZ.Color"', '"JPZ.Str"')),
+        @($lock, $json.Replace('"1.0.0"', '"latest"')),
+        @($lock, $json.Replace(('a' * 64), 'invalid')),
+        @($lock, $json.Replace($digest, '0' * 64)),
+        @($lock, $json.Replace('"local"', '"source:private"')),
+        @($readme, $markdown.Replace('functions:end', 'functions:start')),
+        @($readme, $markdown.Replace('Sentiment.md', 'Other.md')),
+        @($document, ''),
+        @($document, $content.Replace('说明', '已改变的正文')),
+        @($document, $content.TrimEnd()),
+        @($document, ([string][char]0xfeff + $content))
+    )) {
+        $original = [IO.File]::ReadAllBytes($case[0])
+        [IO.File]::WriteAllText($case[0], $case[1])
+        $invalid = Save-FixtureRevision 'Invalid package file'
+        [IO.File]::WriteAllBytes($case[0], $original)
+        $null = Invoke-FixtureGit $repo ($command + $invalid) -Reject
+    }
+    $restored = Invoke-FixtureGit $repo ($command + $baseline)
+    Assert-TagTest ($restored -ceq '2.0.1') '拒绝损坏的锁或索引以及文档正文、BOM、末尾换行与摘要不一致的提交'
+}
+
 $null = New-Item -ItemType Directory -Path $sandbox
 try {
     $null = Invoke-FixtureGit $sandbox @('init', '-q', '--bare', '--template=', $origin)
@@ -86,10 +180,13 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $source '.gitalias') -Destination $repo -Recurse
     Copy-Item -LiteralPath (Join-Path $source '.gitattributes') -Destination $repo
+    # Str 按原始 CRLF 提交, Color 按 Git 默认文本转换为 LF, 两者都应匹配 LF 摘要.
+    [IO.File]::AppendAllText((Join-Path $repo '.gitattributes'), "`nJPZ.Str/docs/functions/*.md -text`n")
     foreach ($package in 'JPZ.Str', 'JPZ.Color') {
         $folder = Join-Path $repo $package
         $null = New-Item -ItemType Directory -Path $folder
         Copy-Item -LiteralPath (Join-Path $source "$package/src") -Destination $folder -Recurse
+        New-FixtureDocuments $folder $package
         $manifest = Join-Path $folder 'src/manifest.daxlib'
         $json = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
         $json.version = if ($package -ceq 'JPZ.Str') { '1.0.0' } else { '1.1.0' }
@@ -204,6 +301,7 @@ try {
     Assert-PackageTag 'JPZ.Color/v2.0.0' $latest
     Assert-TagTest ((Get-FixtureHistory) -ceq $before) '打新版本标签时保留日志、HEAD 和提交数'
     Assert-TagTest ((Invoke-FixtureGit $repo $oldRefs) -ceq $oldTags -and (Invoke-FixtureGit $origin $oldRefs) -ceq $oldTags) '单包升级保留两包原有的本地和远端标签对象'
+    Test-ReleaseReadme $first
 
     # 用本地裸仓库拒收新标签, 核验失败后本地标签可供人工核对.
     [IO.File]::WriteAllText($colorLog, $newLog.Replace('## 2.0.0', "## 2.0.1`n`n- 修复问题.`n`n## 2.0.0"))
@@ -213,6 +311,7 @@ try {
     $null = Invoke-FixtureGit $origin @('config', 'receive.hideRefs', 'refs/tags/JPZ.Color/v2.0.1')
     $null = Invoke-FixtureGit $repo @('savetag', 'JPZ.Color') -Reject
     Assert-TagTest ((Invoke-FixtureGit $repo @('rev-parse', 'refs/tags/JPZ.Color/v2.0.1^{}')) -ceq $patch -and (Invoke-FixtureGit $origin @('show-ref')) -ceq $remoteRefs) '推送失败保留本地标签, 远端不变'
+    Test-InvalidFunctionFiles
 } finally {
     $resolved = (Resolve-Path -LiteralPath $sandbox).ProviderPath
     if ($resolved -cne $sandbox -or [IO.Path]::GetDirectoryName($resolved) -cne [IO.Path]::TrimEndingDirectorySeparator($temp)) {

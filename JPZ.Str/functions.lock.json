@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "packageId": "JPZ.Str",
+  "functions": [
+    {
+      "name": "JPZ.Str.Unquote",
+      "version": "1.0.0",
+      "hash": "7874f922025544ba61ab36cee2cb3919cd6bcfdb7e19d30ea4feac5b38e032a2",
+      "documentHash": "66a376f5339193f616e24c5fb5cd6f3bd2cbe6d7a962bfff06e483eed1de46c2",
+      "description": "从 DAX 公式源码中提取由一对英文双引号包围的简单文本常量。例如，主题色度量值的公式为 `\"#188818\"` 时，函数返回可用于条件格式的 `#188818`。",
+      "tags": "字符串,引号,string,quote",
+      "authors": "jiaopengzi",
+      "releaseNotes": "",
+      "dependencies": []
+    }
+  ],
+  "installationOrder": [
+    {
+      "source": "local",
+      "packageId": "JPZ.Str",
+      "version": "1.0.0",
+      "functions": [
+        "JPZ.Str.Unquote"
+      ]
+    }
+  ]
+}

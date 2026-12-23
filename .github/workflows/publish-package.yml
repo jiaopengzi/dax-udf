@@ -39,7 +39,7 @@ jobs:
           echo "PACKAGE=${RELEASE_TAG%/*}" >> "$GITHUB_ENV"
 
       - name: Checkout tagged sources
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: refs/tags/${{ inputs.tag }}
           path: source-repo
@@ -76,7 +76,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Checkout personal DAX Lib fork
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ env.DAXLIBFORK_NAME }}
           path: fork-repo

@@ -19,7 +19,7 @@ git savetag <包名> [--dry-run]
 --prepare  提交前从包内 CHANGELOG.md 的首个版本标题 (如 ## 1.0.0) 同步清单版本.
 --dry-run  核对当前 HEAD、包版本、函数锁、文档索引和本地及 origin 标签, 不写入.
 只传包名时为当前 HEAD 创建并推送 <包名>/v<版本> 注释标签, 不提交文件、不推送分支.
-推送成功后在 publish-package 工作流中填写该标签发版.
+推送成功后 publish-package 工作流自动发版, 也可在 Actions 中填写该标签手动运行.
 EOF
 }
 
@@ -137,4 +137,4 @@ actual=$(read_git '无法核验标签目标' rev-parse --verify "$object^{}")
 git push --no-follow-tags --recurse-submodules=no origin "$object:$tag_ref" >/dev/null 2>&1 ||
     fail "标签推送失败 (Git 退出码 $?)."
 printf '已将注释标签 %s 推送到 origin, 对应提交 %s.\n' "$tag" "$head"
-printf '请在 Actions 的 publish-package 工作流中填写标签 %s 发版.\n' "$tag"
+printf 'publish-package 工作流将自动发版. 如未运行, 请在 Actions 中填写标签 %s 手动运行.\n' "$tag"

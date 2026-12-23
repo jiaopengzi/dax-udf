@@ -3,10 +3,14 @@
 # Blog        : https://jiaopengzi.com
 # Copyright   : Copyright (c) 2026 by jiaopengzi, All Rights Reserved.
 # Description : 从指定的包标签读取源码, 将发布文件推送至个人 daxlib fork 的独立分支.
+#               推送包标签时自动运行, 也可手动填写已推送的标签运行.
 
 name: publish-package
 
 on:
+  push:
+    tags:
+      - 'JPZ.*/v[0-9]+.[0-9]+.[0-9]+*'
   workflow_dispatch:
     inputs:
       tag:
@@ -18,14 +22,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: publish-${{ inputs.tag }}
+  group: publish-${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
+      # 推送标签时取触发的标签, 手动运行时取填写的标签.
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
       DAXLIBFORK_NAME: ${{ github.repository_owner }}/daxlib
     steps:
       - name: Validate package tag
@@ -41,7 +46,7 @@ jobs:
       - name: Checkout tagged sources
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           path: source-repo
           persist-credentials: false
 
@@ -111,7 +116,7 @@ jobs:
           if ! git diff --cached --quiet; then
             git config user.name "$GITHUB_ACTOR"
             git config user.email "$GITHUB_ACTOR@users.noreply.github.com"
-            git commit -m "Publish $PACKAGE $VERSION"
+            git commit -m "Add package \`$PACKAGE\` version $VERSION"
           fi
           git push origin "HEAD:refs/heads/$branch"
           echo "[Open pull request for $PACKAGE $VERSION](https://github.com/daxlib/daxlib/compare/main...$GITHUB_REPOSITORY_OWNER:$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"

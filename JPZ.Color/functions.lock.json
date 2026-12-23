@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "packageId": "JPZ.Color",
+  "functions": [
+    {
+      "name": "JPZ.Color.Sentiment",
+      "version": "1.0.0",
+      "hash": "75fccf13a7215d6d2f7c41300054d0a7d6c71ef848615d4632c02fe5dcb07f48",
+      "documentHash": "ee9ab050d5736ac28803def9088d2940c000c43b298b0afbdabcf5f546839960",
+      "description": "根据两条阈值将指标分为 **较好、一般、较差** 三档，返回对应的颜色字符串。可将返回值用于 Power BI 的字体颜色或背景颜色条件格式。",
+      "tags": "颜色,情绪,Color,Sentiment",
+      "authors": "jiaopengzi",
+      "releaseNotes": "",
+      "dependencies": [
+        {
+          "name": "JPZ.Str.Unquote",
+          "version": "1.0.0",
+          "source": "local"
+        }
+      ]
+    }
+  ],
+  "installationOrder": [
+    {
+      "source": "local",
+      "packageId": "JPZ.Str",
+      "version": "1.0.0",
+      "functions": [
+        "JPZ.Str.Unquote"
+      ]
+    },
+    {
+      "source": "local",
+      "packageId": "JPZ.Color",
+      "version": "1.0.0",
+      "functions": [
+        "JPZ.Color.Sentiment"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "packageId": "JPZ.Color",
+  "fields": {
+    "$schema": {
+      "hash": "4dd0da979b0ac8a61320290deaa75b79ac1a2c75b7a18c19b7cbea0a2d15ad79",
+      "managed": false
+    },
+    "id": {
+      "hash": "5cf80652d034dd288e15b67fc5ec3ef6450bd8c63a58de452bb9ca5400cb69a5",
+      "managed": false
+    },
+    "version": {
+      "hash": "92521fc3cbd964bdc9f584a991b89fddaa5754ed1cc96d6d42445338669c1305",
+      "managed": false
+    },
+    "authors": {
+      "hash": "006ce2fdff0312740613a7f0a4318f15f1f02aec0a657e49921429d305991be0",
+      "managed": true
+    },
+    "description": {
+      "hash": "0d27bd602ced44c5bbb2bed615023a1558b2a13805e921b1f458e84a9ef75976",
+      "managed": false
+    },
+    "tags": {
+      "hash": "73d704f58e684fb9d06ed6aca214f70bd777639e38b32ae07dd75bbe9809639a",
+      "managed": false
+    },
+    "releaseNotes": {
+      "hash": null,
+      "managed": true
+    },
+    "repositoryUrl": {
+      "hash": "97528720dd67b539d6a3aa649ebb8e48416623264a91e571245fa932904cfd2b",
+      "managed": true
+    },
+    "icon": {
+      "hash": "4b2f4cf0543a9c973c95813e7407dca9a1234d25382a4a7c5950a0dcd401fcee",
+      "managed": true
+    },
+    "readme": {
+      "hash": "95e0a42d9d6b5d82bdb3752f4d31f3fe7d0150c6b512bc094985b1a2b24b192b",
+      "managed": false
+    },
+    "projectUrl": {
+      "hash": "97528720dd67b539d6a3aa649ebb8e48416623264a91e571245fa932904cfd2b",
+      "managed": true
+    }
+  }
+}

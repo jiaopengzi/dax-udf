@@ -24,24 +24,79 @@ function Read-LockObject([Text.Json.JsonElement]$Entry, [string[]]$Fields, [stri
         $array = $Entry.GetProperty($List)
         if ($array.ValueKind -ne 'Array') { throw "functions.lock.json 中 $List 必须为数组." }
         $values[$List] = $array
-        if ($List -ceq 'functions') { $values.schemaVersion = $Entry.GetProperty('schemaVersion').GetInt32() }
+        if ($List -ceq 'functions') {
+            $values.schemaVersion = $Entry.GetProperty('schemaVersion').GetInt32()
+            foreach ($key in 'installationOrder', 'excludedNameHashes') {
+                $optional = [Text.Json.JsonElement]::new()
+                if (!$Entry.TryGetProperty($key, [ref]$optional)) { continue }
+                if ($optional.ValueKind -ne 'Array' -or !$optional.GetArrayLength()) { throw "functions.lock.json 中 $key 必须为非空数组." }
+                $values[$key] = $optional
+            }
+        }
     }
     if (@($Entry.EnumerateObject()).Count -ne $values.Count) { throw 'functions.lock.json 含未知或重复字段.' }
     return $values
+}
+
+# 计算传入文本的 UTF-8 SHA-256 小写摘要. 文档和函数名由调用方分别规范化.
+function Get-FunctionTextHash([string]$Text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))
+        return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+    } finally {
+        $sha.Dispose()
+    }
 }
 
 # 对齐 pbi-utils 的 DocumentHash. 仅按 .NET ReplaceLineEndings 的规则统一行尾, 保留 BOM、空白和末尾换行.
 function Assert-FunctionDocumentHash([string]$Path, [string]$Expected) {
     $text = Read-CommitFile $Path -KeepBom
     $canonical = $text -replace '\r\n|[\r\n\f\u0085\u2028\u2029]', "`n"
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))
-        $actual = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
+    $actual = Get-FunctionTextHash $canonical
     if ($actual -cne $Expected) { throw "$Path 与 functions.lock.json 中的 documentHash 不一致, 请核对并重新导出." }
+}
+
+# 只校验可选的选择和安装信息. 排除项不得与已发布函数重叠, 安装步骤不能提供文件路径.
+function Assert-FunctionLockOptions([hashtable]$Root, [Collections.Generic.HashSet[string]]$Names) {
+    if ($Root.ContainsKey('excludedNameHashes')) {
+        $excluded = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($entry in $Root.excludedNameHashes.EnumerateArray()) {
+            $hash = $entry.GetString()
+            if ($hash -cnotmatch '\A[0-9a-f]{64}\z' -or !$excluded.Add($hash)) { throw '排除项摘要格式无效或重复.' }
+        }
+        foreach ($name in $Names) {
+            if ($excluded.Contains((Get-FunctionTextHash $name.ToUpperInvariant()))) { throw '排除项包含已发布函数.' }
+        }
+    }
+    if (!$Root.ContainsKey('installationOrder')) { return }
+    $packages = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $functions = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $identifier = '\A[A-Za-z_][A-Za-z0-9_.-]{0,127}\z'
+    foreach ($step in $Root.installationOrder.EnumerateArray()) {
+        if (@($step.EnumerateObject()).Count -ne 4) { throw '安装步骤字段数量无效.' }
+        $source = $step.GetProperty('source').GetString()
+        $id = $step.GetProperty('packageId').GetString()
+        $members = $step.GetProperty('functions')
+        Assert-FunctionVersion $step.GetProperty('version').GetString()
+        if ($source -cnotin 'local', 'daxlib', 'custom' -or $members.ValueKind -ne 'Array') { throw '安装步骤来源或函数列表无效.' }
+        if ($null -eq $id) {
+            if ($source -cne 'local' -or $members.GetArrayLength() -ne 1) { throw '无包名的安装步骤必须是单个本地函数.' }
+        } elseif ($id -cnotmatch $identifier -or !$packages.Add("$source|$id") -or ($source -ceq 'local' -and !$members.GetArrayLength())) {
+            throw '安装步骤中的包无效或重复.'
+        }
+        foreach ($member in $members.EnumerateArray()) {
+            $name = $member.GetString()
+            if ($name -cnotmatch $identifier -or !$functions.Add($name)) { throw '安装步骤中的函数名无效或重复.' }
+        }
+    }
+    # 末项必须与本包的函数及顺序严格一致. 其他包的版本及来源由 pbi-utils 导出时核验.
+    if ($source -cne 'local' -or $id -cne $Root.packageId -or $members.GetArrayLength() -ne $Root.functions.GetArrayLength()) {
+        throw '最后一个安装步骤与目标包不符.'
+    }
+    for ($i = 0; $i -lt $members.GetArrayLength(); $i++) {
+        if ($members.get_Item($i).GetString() -cne $Root.functions.get_Item($i).GetProperty('name').GetString()) { throw '目标包的函数顺序不符.' }
+    }
 }
 
 # 对照同一提交中非空普通文件的路径及内容, 返回每个函数唯一的、经过 URL 编码的文档文件名.
@@ -89,6 +144,7 @@ function Get-FunctionDocumentLinks([string]$Package, [string]$Text, [Collections
             Assert-FunctionDocumentHash $path $item.documentHash
             $null = $links.Add([Uri]::EscapeDataString($name) + '.md')
         }
+        Assert-FunctionLockOptions $root $names
         return ,$links
     } finally {
         $json.Dispose()
